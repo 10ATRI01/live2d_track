@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Live2D 终极修复 - 解决 Cubism 4 缺失问题</title>
+    
+    <!-- 1. 核心库加载顺序调整 -->
+    
+    <!-- 加载 PixiJS 引擎 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/5.3.12/pixi.min.js"></script>
+    
+    <!-- 加载 Cubism 2 (旧版兼容) -->
+    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+    
+    <!-- 加载 Cubism 4 (新版核心) - 这里改用更稳定的 CDN，如果还不行就换成你本地的 ./cubism4.min.js -->
+    <script src="./cubism4.min.js"></script>
+    
+    <!-- 加载 插件主体 -->
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+
+    <style>
+        body { margin: 0; background-color: #2c3e50; color: white; overflow: hidden; font-family: sans-serif; }
+        #info-panel {
+            position: absolute; top: 10px; left: 10px; z-index: 100;
+            background: rgba(0,0,0,0.8); padding: 15px; border-radius: 8px;
+            border: 1px solid #34495e; font-size: 13px; pointer-events: none;
+        }
+        .status-ok { color: #2ecc71; }
+        .status-err { color: #e74c3c; }
+    </style>
+</head>
+<body>
+    <div id="info-panel">
+        <div id="lib-check">⏳ 正在检测环境...</div>
+        <div id="model-check">⏳ 等待模型加载...</div>
+        <div id="socket-check">⏳ 等待 Python 连接...</div>
+    </div>
+    <canvas id="live2d-canvas"></canvas>
+
+    <script>
+        async function init() {
+            const libCheck = document.getElementById('lib-check');
+            const modelCheck = document.getElementById('model-check');
+            const socketCheck = document.getElementById('socket-check');
+
+            // --- 诊断步骤：检查核心变量是否存在 ---
+            console.log("检查 PIXI:", typeof PIXI);
+            console.log("检查 CubismCore:", typeof Live2DCubismCore);
+            console.log("检查插件:", PIXI.live2d ? "已挂载" : "未挂载");
+
+            if (typeof Live2DCubismCore === 'undefined') {
+                libCheck.innerHTML = "❌ <span class='status-err'>Cubism 4 核心库未能加载，请刷新网页</span>";
+                return;
+            }
+            libCheck.innerHTML = "✅ <span class='status-ok'>所有驱动库已就绪</span>";
+
+            const app = new PIXI.Application({
+                view: document.getElementById('live2d-canvas'),
+                autoStart: true,
+                resizeTo: window,
+                transparent: true
+            });
+
+            // 路径确保正确
+            const modelUrl = "./assets/Hiyori/Hiyori.model3.json";
+
+            try {
+                modelCheck.innerText = "⏳ 正在读取 Hiyori...";
+                const model = await PIXI.live2d.Live2DModel.from(modelUrl);
+                app.stage.addChild(model);
+
+                // 自适应大小
+                const scale = Math.min(window.innerWidth / model.width, window.innerHeight / model.height) * 0.8;
+                model.scale.set(scale);
+                model.x = window.innerWidth / 2;
+                model.y = window.innerHeight / 2;
+                model.anchor.set(0.5, 0.5);
+                modelCheck.innerHTML = "✅ <span class='status-ok'>Hiyori 模型已出现</span>";
+
+                // WebSocket 部分
+                const socket = new WebSocket('ws://127.0.0.1:8765');
+                socket.onopen = () => socketCheck.innerHTML = "✅ <span class='status-ok'>已同步 Python 数据</span>";
+                socket.onmessage = (e) => {
+                    const data = JSON.parse(e.data);
+                    if (model.internalModel && model.internalModel.coreModel) {
+                        const core = model.internalModel.coreModel;
+                        core.setParameterValueById('ParamAngleX', data.ParamAngleX || 0);
+                        core.setParameterValueById('ParamAngleY', data.ParamAngleY || 0);
+                        core.setParameterValueById('ParamMouthOpenY', data.ParamMouthOpenY || 0);
+                        core.setParameterValueById('ParamEyeLOpen', data.ParamEyeOpenL ?? 1);
+                        core.setParameterValueById('ParamEyeROpen', data.ParamEyeOpenR ?? 1);
+                    }
+                };
+            } catch (err) {
+                modelCheck.innerHTML = "❌ <span class='status-err'>模型加载失败: " + err.message + "</span>";
+                console.error(err);
+            }
+        }
+
+        // 延迟 500ms 启动，给浏览器留一点时间解析库
+        setTimeout(init, 500);
+    </script>
+</body>
+</html>
