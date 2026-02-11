@@ -64,12 +64,21 @@
             // 路径确保正确
             const modelUrl = "./assets/Hiyori/Hiyori.model3.json";
 
-            try {
+try {
                 modelCheck.innerText = "⏳ 正在读取 Hiyori...";
                 const model = await PIXI.live2d.Live2DModel.from(modelUrl);
-                app.stage.addChild(model);
+                // 核心：禁用待机动作，防止它干扰摄像头追踪
+                model.internalModel.motionManager.stopAllMotions(); 
+                // 如果模型依然在晃，尝试禁用 idle 组
+                model.internalModel.motionManager.groups.idle = "";               
+                // --- 这里就是你要找的代码 ---
+                app.stage.addChild(model); 
+                
+                // 1. 禁用鼠标/点击干扰 (解决你说的“只跟着鼠标”的问题)
+                model.interactive = false; 
+                model.focus = () => {}; 
 
-                // 自适应大小
+                // 2. 调整模型大小和位置
                 const scale = Math.min(window.innerWidth / model.width, window.innerHeight / model.height) * 0.8;
                 model.scale.set(scale);
                 model.x = window.innerWidth / 2;
@@ -77,20 +86,39 @@
                 model.anchor.set(0.5, 0.5);
                 modelCheck.innerHTML = "✅ <span class='status-ok'>Hiyori 模型已出现</span>";
 
-                // WebSocket 部分
+                // 3. 建立 WebSocket 连接
                 const socket = new WebSocket('ws://127.0.0.1:8765');
-                socket.onopen = () => socketCheck.innerHTML = "✅ <span class='status-ok'>已同步 Python 数据</span>";
+                
+                socket.onopen = () => {
+                    socketCheck.innerHTML = "✅ <span class='status-ok'>已同步 Python 数据</span>";
+                    console.log("WebSocket 已连接");
+                };
+
                 socket.onmessage = (e) => {
                     const data = JSON.parse(e.data);
+                    
+                    // 核心映射：确保这里的 ID 和 Hiyori 的 JSON 内部 ID 完全一致
                     if (model.internalModel && model.internalModel.coreModel) {
                         const core = model.internalModel.coreModel;
+                        
+                        // 头部旋转
                         core.setParameterValueById('ParamAngleX', data.ParamAngleX || 0);
                         core.setParameterValueById('ParamAngleY', data.ParamAngleY || 0);
+                        
+                        // 张嘴 (Hiyori 专用 ID)
                         core.setParameterValueById('ParamMouthOpenY', data.ParamMouthOpenY || 0);
+                        
+                        // 左右眼睁闭 (Hiyori 专用 ID)
+                        // 注意：Python 传过来的是 ParamEyeOpenL，这里映射给 ParamEyeLOpen
                         core.setParameterValueById('ParamEyeLOpen', data.ParamEyeOpenL ?? 1);
                         core.setParameterValueById('ParamEyeROpen', data.ParamEyeOpenR ?? 1);
                     }
                 };
+
+                socket.onerror = () => {
+                    socketCheck.innerHTML = "❌ <span class='status-err'>Python 没启动或连接断开</span>";
+                };
+
             } catch (err) {
                 modelCheck.innerHTML = "❌ <span class='status-err'>模型加载失败: " + err.message + "</span>";
                 console.error(err);

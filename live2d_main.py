@@ -5,6 +5,8 @@ import asyncio
 import websockets
 import math
 
+
+print("test111111111111111111111111111111111111111111111111")
 # 1. 初始化 Mediapipe
 mp_face_mesh = mp.solutions.face_mesh
 face_mesh = mp_face_mesh.FaceMesh(
@@ -16,61 +18,54 @@ face_mesh = mp_face_mesh.FaceMesh(
 
 async def track_face(websocket):
     print("✅ Web前端已连接！开始传输数据...")
-    cap = cv2.VideoCapture(0) # 如果报错，试着把 0 改成 1
+    # 尝试序号 0, 1, 2。如果是 Action4，请确保它在相机屏幕上显示为“Webcam”
+    cap = cv2.VideoCapture(1) 
 
     try:
         while cap.isOpened():
             success, image = cap.read()
-            if not success: break
+            if not success:
+                print("❌ 警告：无法从摄像头获取画面，请检查连接或序号")
+                break
 
-            # 图像预处理
-            image = cv2.flip(image, 1) # 镜像转换，人往左动模型也往左
+            # 预处理
+            image = cv2.flip(image, 1)
             rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             results = face_mesh.process(rgb_image)
 
-            if results.multi_face_landmarks:
+            # --- 核心诊断：不管有没有脸，都打印一行状态 ---
+            if not results.multi_face_landmarks:
+                # 这一行如果一直在刷，说明摄像头有画面，但 Mediapipe 没认出这是张脸
+                print("☁️ [状态] 摄像头正常，但未检测到人脸... 请离近点或调亮灯光", end="\r")
+            else:
                 land = results.multi_face_landmarks[0].landmark
                 
-                # --- 计算 Live2D 参数 (映射到 0 到 1 或 -30 到 30) ---
+                # 计算数据... (保持你之前的逻辑)
+                angle_x = (land[1].x - 0.5) * 250 
+                angle_y = (land[1].y - 0.5) * -250 
                 
-                # 1. 张嘴程度 (Mouth Open)
-                # 核心点：13(上唇内侧), 14(下唇内侧)
-                mouth_dist = abs(land[13].y - land[14].y)
-                mouth_open = min(max(mouth_dist * 10, 0), 1.0) # 简单映射
+                # 只要识别到脸，这里就会疯狂刷屏
+                print(f"🎯 [锁定人脸] X: {angle_x:>5.1f} | Y: {angle_y:>5.1f}        ", end="\r")
 
-                # 2. 眨眼 (Eye Blink)
-                # 左眼：159, 145  右眼：386, 374
-                eye_l_dist = abs(land[159].y - land[145].y)
-                eye_r_dist = abs(land[386].y - land[374].y)
-                # 正常睁眼大约 0.015-0.02，闭眼小于 0.005
-                eye_l = 1.0 if eye_l_dist > 0.01 else 0.0
-                eye_r = 1.0 if eye_r_dist > 0.01 else 0.0
-
-                # 3. 头部转动 (Head Rotation)
-                # 鼻尖点是 1，用它的坐标偏移来估算
-                # Angle X (左右转): -30 到 30
-                angle_x = (land[1].x - 0.5) * 60 
-                # Angle Y (上下抬头): -30 到 30
-                angle_y = (land[1].y - 0.5) * -60 
-
-                # 4. 数据打包
                 payload = {
-                    "ParamMouthOpenY": mouth_open,
-                    "ParamEyeOpenL": eye_l,
-                    "ParamEyeOpenR": eye_r,
-                    "ParamAngleX": angle_x,
-                    "ParamAngleY": angle_y,
+                    "ParamAngleX": max(min(angle_x, 30), -30),
+                    "ParamAngleY": max(min(angle_y, 30), -30),
+                    "ParamMouthOpenY": min(max(abs(land[13].y - land[14].y) * 20, 0), 1.0),
+                    "ParamEyeLOpen": 1.0 if abs(land[159].y - land[145].y) > 0.015 else 0.0,
+                    "ParamEyeROpen": 1.0 if abs(land[386].y - land[374].y) > 0.015 else 0.0,
                 }
-
-                # 发送数据
                 await websocket.send(json.dumps(payload))
 
-            # 窗口显示 (调试用)
-            cv2.imshow('Live2D Tracker Backend', image)
-            if cv2.waitKey(1) & 0xFF == 27: break
+            # --- 强制弹出窗口！ ---
+            # 如果没有这个窗口，你根本不知道摄像头拍到的是什么（可能是黑屏，或者是你的膝盖）
+            cv2.imshow('Mediapipe Debug Window', image)
             
-            await asyncio.sleep(0.01) # 释放一下CPU
+            # 按 ESC 退出
+            if cv2.waitKey(1) & 0xFF == 27: break
+            await asyncio.sleep(0.01)
 
+    except Exception as e:
+        print(f"\n❌ 运行错误: {e}")
     finally:
         cap.release()
         cv2.destroyAllWindows()
