@@ -19,7 +19,7 @@ face_mesh = mp_face_mesh.FaceMesh(
 async def track_face(websocket):
     print("✅ Web前端已连接！开始传输数据...")
     # 尝试序号 0, 1, 2。如果是 Action4，请确保它在相机屏幕上显示为“Webcam”
-    cap = cv2.VideoCapture(1) 
+    cap = cv2.VideoCapture(0) 
 
     try:
         while cap.isOpened():
