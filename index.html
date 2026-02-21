@@ -2,34 +2,41 @@
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Live2D 终极修复 - 解决 Cubism 4 缺失问题</title>
+    <title>live2d_web</title>
     
     <!-- 1. 核心库加载顺序调整 -->
     
     <!-- 加载 PixiJS 引擎 -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/5.3.12/pixi.min.js"></script>
+    <script src="./pixi.js"></script>
     
     <!-- 加载 Cubism 2 (旧版兼容) -->
-    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
     
-    <!-- 加载 Cubism 4 (新版核心) - 这里改用更稳定的 CDN，如果还不行就换成你本地的 ./cubism4.min.js -->
+    <script src="./live2d.min.js"></script>
+    <!-- 加载 Cubism 4 (新版核心) - 这里改用更稳定的 CDN，如果还不行就换成你本地的 ./cubism4.min.js  -->
     <script src="./cubism4.min.js"></script>
     
     <!-- 加载 插件主体 -->
-    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+    <script src="./pixi-live2d.min.js"></script>
 
     <style>
         body { margin: 0; background-color: #2c3e50; color: white; overflow: hidden; font-family: sans-serif; }
         #info-panel {
             position: absolute; top: 10px; left: 10px; z-index: 100;
-            background: rgba(0,0,0,0.8); padding: 15px; border-radius: 8px;
-            border: 1px solid #34495e; font-size: 13px; pointer-events: none;
+            background: rgba(223, 74, 114, 0.8); padding: 20px; border-radius: 8px;
+            border: 1px solid #b18f3f; font-size: 20px; pointer-events: none;
         }
-        .status-ok { color: #2ecc71; }
+        .status-ok { color: #6ec291; }
         .status-err { color: #e74c3c; }
+        /* #live2d-canvas {
+            border: 2px solid red; 
+            margin: 20px,20px,20px,20px;
+            outline: 2px solid blue;
+            background-color: rgba(255, 255, 255, 0.05);  
+        } */
     </style>
 </head>
 <body>
+    
     <div id="info-panel">
         <div id="lib-check">⏳ 正在检测环境...</div>
         <div id="model-check">⏳ 等待模型加载...</div>
@@ -58,15 +65,25 @@
                 view: document.getElementById('live2d-canvas'),
                 autoStart: true,
                 resizeTo: window,
+                // width:400,
+                // height:600,
                 transparent: true
             });
 
             // 路径确保正确
             const modelUrl = "./assets/Hiyori/Hiyori.model3.json";
 
-try {
+try {   
                 modelCheck.innerText = "⏳ 正在读取 Hiyori...";
                 const model = await PIXI.live2d.Live2DModel.from(modelUrl);
+                window.model = model; 
+                // 禁用插件内置的自动眨眼功能
+                // if (model.eyeBlink) model.eyeBlink.update = () => {};
+                // model.autoUpdate = false; // 关键！禁用插件自动更新，我们手动接管
+                model.autoUpdate.eyeBlink=false;
+                if (model.eyeBlink) model.eyeBlink.update = () => {}; // 废掉自动眨眼
+
+
                 // 核心：禁用待机动作，防止它干扰摄像头追踪
                 model.internalModel.motionManager.stopAllMotions(); 
                 // 如果模型依然在晃，尝试禁用 idle 组
@@ -87,7 +104,7 @@ try {
                 modelCheck.innerHTML = "✅ <span class='status-ok'>Hiyori 模型已出现</span>";
 
                 // 3. 建立 WebSocket 连接
-                const socket = new WebSocket('ws://127.0.0.1:8765');
+                const socket = new WebSocket('ws://192.168.107.1:8765');
                 
                 socket.onopen = () => {
                     socketCheck.innerHTML = "✅ <span class='status-ok'>已同步 Python 数据</span>";
@@ -99,19 +116,27 @@ try {
                     
                     // 核心映射：确保这里的 ID 和 Hiyori 的 JSON 内部 ID 完全一致
                     if (model.internalModel && model.internalModel.coreModel) {
+                        //调试
+                        // console.log(e);
+                        //
                         const core = model.internalModel.coreModel;
                         
                         // 头部旋转
                         core.setParameterValueById('ParamAngleX', data.ParamAngleX || 0);
                         core.setParameterValueById('ParamAngleY', data.ParamAngleY || 0);
-                        
+                        core.setParameterValueById('ParamBodyAngleY',data.ParamBodyAngleY||0);
+                        core.setParameterValueById('ParamEyeBallY',0||0);
                         // 张嘴 (Hiyori 专用 ID)
                         core.setParameterValueById('ParamMouthOpenY', data.ParamMouthOpenY || 0);
                         
                         // 左右眼睁闭 (Hiyori 专用 ID)
                         // 注意：Python 传过来的是 ParamEyeOpenL，这里映射给 ParamEyeLOpen
-                        core.setParameterValueById('ParamEyeLOpen', data.ParamEyeOpenL ?? 1);
-                        core.setParameterValueById('ParamEyeROpen', data.ParamEyeOpenR ?? 1);
+
+                        // core.setParameterValueById('ParamEyeLOpen', data.ParamEyeLOpen ?? 1);
+                        // core.setParameterValueById('ParamEyeROpen', data.ParamEyeROpen ?? 1);
+                        
+                        core.setParameterValueById('ParamEyeLOpen', 1);
+                        core.setParameterValueById('ParamEyeROpen', 0);
                     }
                 };
 
