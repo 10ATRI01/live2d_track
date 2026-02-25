@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Hiyori 闭眼测试</title>
+        <!-- 加载 Cubism 2 (旧版兼容) -->
+    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/5.3.12/pixi.min.js"></script>
+    <script src="./cubism4.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+
+    <script>
+(async function () {
+    const app = new PIXI.Application({
+        view: document.getElementById("canvas"),
+        autoStart: true,
+        resizeTo: window,
+        backgroundColor: 0x333333
+    });
+
+    // 1. 加载模型
+    const modelUrl = "./assets/Hiyori/Hiyori.model3.json"; 
+    const model = await PIXI.live2d.Live2DModel.from(modelUrl);
+    app.stage.addChild(model);
+    model.scale.set(0.1);
+
+    // -----------------------------------------------------------
+    // 【核心手术】不要切断全局 update，只切断眨眼和物理对眼睛的控制
+    // -----------------------------------------------------------
+    
+    // A. 停止并封印自动眨眼实例
+    if (model.internalModel.eyeBlink) {
+        model.internalModel.eyeBlink.update = () => false;
+    }
+
+    // B. 针对 Hiyori 这种可能带有 Idle 动画的模型
+    // 如果你不希望她动，就用 stopAllMotions；
+    // 如果你希望她有呼吸感，就让他跑，但我们在后面强制覆盖眼睛
+    // model.internalModel.motionManager.stopAllMotions(); 
+
+// 1. 先封印眨眼组件（防止它产生内部计时器偏差）
+    if (model.internalModel.eyeBlink) {
+        model.internalModel.eyeBlink.update = () => false;
+    }
+
+    // 2. 接管原生的 update 逻辑
+    const originalUpdate = model.update.bind(model);
+    model.update = () => {}; 
+
+    app.ticker.add(() => {
+        // --- 第一步：执行模型所有的内置逻辑（呼吸、摆头、Idle 动画） ---
+        // 这一步执行完，模型内部的寄存器可能被设为了 1（睁眼）
+        originalUpdate(app.ticker.deltaMS);
+
+        // --- 第二步：物理系统封印（Hiyori 最坑的地方） ---
+        // 如果不关掉物理，它会根据头部的 AngleX/Y 自动计算眼球和眼皮的微颤
+        if (model.internalModel.physics) {
+            model.internalModel.physics.update = () => false;
+        }
+
+        // --- 第三步：最高优先级内存注入 ---
+        const core = model.internalModel.coreModel;
+        
+        // 我们在 originalUpdate 之后运行，确保我们是“最后一个说话的人”
+        core.setParameterValueById('ParamEyeLOpen', 1, 1);
+        core.setParameterValueById('ParamEyeROpen', 0, 1);
+        core.setParameterValueById('ParamEyeLSmile', 0, 1);
+        core.setParameterValueById('ParamEyeRSmile', 0, 1);
+        const indexL = core.getParameterIndex("ParamEyeLOpen");
+        const indexR = core.getParameterIndex("ParamEyeROpen");
+        core.setParameterValueByIndex(indexL, 0); // 官方 SDK 原生方法
+        core.setParameterValueByIndex(indexR, 0);
+        // --- 第四步：强制同步缓存 ---
+        // 这一步在旧版内核（Cubism 2）中非常关键，它强迫底层的 WebGL 缓冲区立即更新
+        if (core.update) core.update();
+    });
+
+    console.log("正在闭眼待机：身体应有呼吸动作，眼睛保持闭合");
+    window.model = model;
+})();
+    </script>
+</body>
+</html>

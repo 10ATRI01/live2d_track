@@ -38,11 +38,18 @@
     <canvas id="live2d-canvas"></canvas>
 
 <script>
+         /// <reference path="./live2d.d.ts" />
+        /** @typedef {import('pixi.js')} */
+        /** @typedef {import('pixi-live2d-display')} */
+        
         async function init() {
             const libCheck = document.getElementById('lib-check');
             const modelCheck = document.getElementById('model-check');
             const socketCheck = document.getElementById('socket-check');
-
+            window.onresize = () => {
+                model.x = window.innerWidth / 2;
+                model.y = window.innerHeight / 2;
+            };
             if (typeof Live2DCubismCore === 'undefined') {
                 libCheck.innerHTML = "❌ <span class='status-err'>Cubism 4 核心库未能加载</span>";
                 return;
@@ -59,13 +66,18 @@
             const modelUrl = "./assets/Hiyori/Hiyori.model3.json";
 
         try {
+                let frameCount = 0; // 全局或外部变量
                 modelCheck.innerText = "⏳ 正在读取 Hiyori...";
+                // 【修改后】增加 JSDoc 类型声明
+                /** @type {PIXI.live2d.Live2DModel} */
                 const model = await PIXI.live2d.Live2DModel.from(modelUrl);
 
                 // 部分版本中呼吸在特定的 update 函数里
                 // 1. 废掉动作管理器（停止所有内置 idle 待机动画）
                 model.internalModel.motionManager.stopAllMotions();
                 model.internalModel.motionManager.update = () => false;
+
+                // model.Live2DEyeBlink.update=()=>false;
                 // 1. 禁用插件内置的焦点跟踪函数（将其设为空函数）
                 model.focus = () => {}; 
 
@@ -73,7 +85,7 @@
                 model.interactive = false;
 
                 // 3. 物理/动作管理器屏蔽（防止内置的 idle 动作带动机瞳旋转）
-                if (model.internalModel.eyeBlink) model.internalModel.eyeBlink.update = () => {};
+                model.internalModel.eyeBlink.update = () => false;
                 window.model = model;
                 app.stage.addChild(model);
                 
@@ -85,9 +97,11 @@
                 model.interactive = false;
 
                 // 彻底废掉内置动画系统，交由我们接管
-                model.internalModel.motionManager.stopAllMotions();
-                if (model.internalModel.eyeBlink) model.internalModel.eyeBlink.update = () => {};
 
+                if (model.internalModel.eyeBlink) model.internalModel.eyeBlink.update = () => false;
+                if (model.internalModel.physics) {
+                    model.internalModel.physics.update = () => false;
+                }
                 // 【关键点 1】创建一个全局变量存储最新的 Python 数据
                 let latestData = null;
 
@@ -95,21 +109,23 @@
                 app.ticker.add(() => {
                     if (latestData && model.internalModel && model.internalModel.coreModel) {
                         const core = model.internalModel.coreModel;
-                        
+                        // 在控制台执行这段代码进行测试
                         // 批量强制更新参数，权重设为 1
                         core.setParameterValueById('ParamAngleX', latestData.ParamAngleX || 0, 1);
                         core.setParameterValueById('ParamAngleY', latestData.ParamAngleY || 0, 1);
                         core.setParameterValueById('ParamAngleZ', latestData.ParamAngleZ || 0, 1);
                         core.setParameterValueById('ParamMouthOpenY', latestData.ParamMouthOpenY || 0, 1);
-                        core.setParameterValueById('ParamEyeLOpen', latestData.ParamEyeLOpen ?? 1, 1);
-                        core.setParameterValueById('ParamEyeROpen', latestData.ParamEyeROpen ?? 1, 1);
+                        core.setParameterValueById('ParamEyeLOpen', 1, 1);
+                        core.setParameterValueById('ParamEyeROpen', 0, 1);
                         core.setParameterValueById('ParamEyeBallY', latestData.ParamEyeBallY || 0, 1);
                         core.setParameterValueById('ParamBodyAngleY', latestData.ParamBodyAngleY || 0, 1);
-                        
+                        // model.
                         // 确保强制闭合笑眼，防止干扰
                         core.setParameterValueById('ParamEyeRSmile', 0, 1);
                         core.setParameterValueById('ParamEyeLSmile', 0, 1);
+
                     }
+
                 });
 
                 // 【关键点 3】WebSocket 只负责更新数据，不负责操作模型
@@ -119,6 +135,7 @@
                 };
                 socket.onmessage = (e) => {
                     latestData = JSON.parse(e.data); // 仅仅更新数据包
+                    window.windata=latestData;
                 };
                 socket.onerror = () => {
                     socketCheck.innerHTML = "❌ <span class='status-err'>Python 连接失败</span>";

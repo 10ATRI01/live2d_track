@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "module": "commonjs",
+    "target": "ES6",
+    "lib": ["es6", "dom"],
+    "checkJs": true
+  },
+  "typeAcquisition": {
+    "enable": true,
+    "include": ["pixi.js", "pixi-live2d-display"]
+  }
+}
