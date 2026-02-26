@@ -21,10 +21,13 @@
     </style>
 </head>
 <body>
+
     <div id="info-panel">
         <div id="lib-check">⏳ 正在检测环境...</div>
         <div id="model-check">⏳ 等待模型加载...</div>
         <div id="socket-check">⏳ 等待 Python 连接...</div>
+        <!-- 新增：显示表情文字 -->
+        <div id="emotion-display" style="font-size: 30px; color: #f1c40f; margin-top: 10px; font-weight: bold;">表情: 正常</div>
     </div>
     <canvas id="live2d-canvas"></canvas>
 
@@ -114,11 +117,27 @@
         // 3. 【核心：提交显存】
         // 告诉底层：我改完寄存器了，现在可以生成顶点数据去画图了
         if (core.update) core.update();
+        const emotionDisplay = document.getElementById('emotion-display');
+
+        socket.onmessage = (e) => {
+            console.log("📢 接收到数据了！", e.data); 
+            latestData = JSON.parse(e.data);
+            window.windata=latestData;
+            // 更新网页上的文字显示
+            if (latestData.emotion) {
+                emotionDisplay.innerText = "表情: " + latestData.emotion;
+                
+                // 可选：根据表情改变文字颜色
+                if (latestData.emotion.includes("Happy")) emotionDisplay.style.color = "#2ecc71";
+                else if (latestData.emotion.includes("Angry")) emotionDisplay.style.color = "#e74c3c";
+                else if (latestData.emotion.includes("Normal")) emotionDisplay.style.color = "#f1c40f";
+            }
+        };
     }
 }, PIXI.UPDATE_PRIORITY.LOW);
 
                 // --- 4. WebSocket 数据接收 ---
-                const socket = new WebSocket('ws://127.0.0.1:8765');
+                const socket = new WebSocket('ws://192.168.137.80:8765');
                 socket.onopen = () => {
                     socketCheck.innerHTML = "✅ <span class='status-ok'>已连接 Python</span>";
                 };
