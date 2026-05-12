@@ -1,23 +1,93 @@
+import base64 # 
 import cv2
 import mediapipe as mp
 import json
 import asyncio
 import websockets
+import torch
+import numpy as np
+from torchvision import transforms
+from PIL import Image
+import time
+import os
 
-# --- 初始化 Mediapipe ---
+import sys
+
+
+# sys.path.append(r"E:\live2d_track\pytorch_emoji_practice")
+from emoji_model import FaceNeuro
+
+#导入 hsemotion
+from hsemotion.facial_emotions import HSEmotionRecognizer
+
+# 初始化所有模型
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+#加载 PyTorch 模型
+model = FaceNeuro().to(device)
+
+model_path = os.path.join(os.path.dirname(__file__), "face_model_148.pth")
+model.load_state_dict(torch.load(model_path, map_location=device))
+model.eval()
+
+# 初始化 hsemotion 模型
+fer_model = HSEmotionRecognizer(model_name='enet_b0_8_best_vgaf')
+
+#定义预处理和工具
+predict_transform = transforms.Compose([
+    transforms.Grayscale(num_output_channels=1),
+    transforms.Resize((48, 48)),
+    transforms.ToTensor(),#类型转换，维度转置，归一化像素值
+    transforms.Normalize((0.5,), (0.5,))#传参为一个元组
+])
+
+EMOTION_CLASSES = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
+
+
+
+# fer2013模型
+def get_pytorch_emotion(frame, landmarks):
+    h, w, _ = frame.shape
+    x_coords = [lm.x for lm in landmarks]
+    y_coords = [lm.y for lm in landmarks]
+    x_min, x_max = int(min(x_coords) * w), int(max(x_coords) * w)
+    y_min, y_max = int(min(y_coords) * h), int(max(y_coords) * h)
+    
+    padding = 20
+    face_img = frame[max(0, y_min-padding):min(h, y_max+padding), 
+                     max(0, x_min-padding):min(w, x_max+padding)]
+    if face_img.size == 0: return "Neutral"
+
+    pil_img = Image.fromarray(cv2.cvtColor(face_img, cv2.COLOR_BGR2RGB))
+    input_tensor = predict_transform(pil_img).unsqueeze(0).to(device)#维度变化，一次只处理一张图
+    with torch.no_grad():
+        outputs = model(input_tensor)
+        idx = outputs.argmax(1).item()
+    return EMOTION_CLASSES[idx]
+
+#新增的 AffectNet
+def get_hsemotion_emotion(frame, landmarks):
+    h, w, _ = frame.shape
+    x_coords = [lm.x for lm in landmarks]
+    y_coords = [lm.y for lm in landmarks]
+    
+    x_min, x_max = int(min(x_coords) * w), int(max(x_coords) * w)
+    y_min, y_max = int(min(y_coords) * h), int(max(y_coords) * h)
+    
+    # 抠图
+    face_img = frame[max(0, y_min):min(h, y_max), max(0, x_min):min(w, x_max)]
+    if face_img.size == 0: return "Neutral"
+
+    #直接接受 OpenCV 图像
+    emotion, score = fer_model.predict_emotions(face_img, logits=False)
+    return emotion.capitalize()
+
+# 初始化 Mediapipe & 平滑逻辑
 mp_face_mesh = mp.solutions.face_mesh
-face_mesh = mp_face_mesh.FaceMesh(
-    max_num_faces=1,
-    refine_landmarks=True,
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
+face_mesh = mp_face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True, min_detection_confidence=0.5, min_tracking_confidence=0.5)
 
-# --- 全局平滑变量 ---
-prev_data = {
-    "ParamAngleX": 0, "ParamAngleY": 0, "ParamAngleZ": 0,
-    "ParamMouthOpenY": 0, "ParamEyeLOpen": 1.0, "ParamEyeROpen": 1.0
-}
+prev_data = {"ParamAngleX": 0, "ParamAngleY": 0, "ParamAngleZ": 0, "ParamMouthOpenY": 0, "ParamEyeLOpen": 1.0, "ParamEyeROpen": 1.0}
 ALPHA = 0.25 
 
 def get_smooth(key, val, min_val, max_val):
@@ -25,136 +95,104 @@ def get_smooth(key, val, min_val, max_val):
     prev_data[key] = prev_data[key] + ALPHA * (clamped - prev_data[key])
     return prev_data[key]
 
-# --- 新增：基于几何特征的表情识别 ---
-# 新增一个全局计数器（放在函数外部）
-print_counter = 0
-
-import time
-
-# 定义全局变量记录上次打印时间
 last_print_time = 0
-
-import time
-
-last_print_time = 0
-
 def detect_emotion(land):
     global last_print_time
     face_h = abs(land[10].y - land[152].y)
     if face_h <= 0: return "Normal"
-
-    # --- 1. 使用与 Live2D 相同的归一化逻辑 ---
-    # 计算左右眼原始距离
-    dist_l = abs(land[159].y - land[145].y)
-    dist_r = abs(land[386].y - land[374].y)
-    
-    # 模拟你发给渲染库的计算方式 (映射到 0.0 ~ 1.0)
-    # 这里的 0.012 和 0.025 是你代码里的缩放基准
-    eye_l_norm = (dist_l - 0.012) / (0.025 - 0.012)
-    eye_r_norm = (dist_r - 0.012) / (0.025 - 0.012)
-    
-    # 取两眼平均值作为判定依据
-    avg_eye_open = (eye_l_norm + eye_r_norm) / 2
-
-    # --- 2. 其他特征点（保持整数 Score 方便观察） ---
+    dist_l, dist_r = abs(land[159].y - land[145].y), abs(land[386].y - land[374].y)
+    avg_eye_open = ((dist_l - 0.012) / (0.025 - 0.012) + (dist_r - 0.012) / (0.025 - 0.012)) / 2
     mh_score = int(abs(land[13].y - land[14].y) / face_h * 1000)
     mw_score = int(abs(land[61].x - land[291].x) / face_h * 1000)
     corner_score = int(((land[61].y + land[291].y) / 2 - land[0].y) / face_h * 1000)
 
-    # --- 3. 判定逻辑 (根据你的要求：小于 0.3 一律睡觉) ---
-    if avg_eye_open < 0.3:
-        res = "Sleeping"
-    elif avg_eye_open > 0.7 and mh_score > 50:
-        res = "Surprise"
-    elif mw_score > 250 and corner_score < 15:
-        res = "Happy"
-    elif corner_score > 45:
-        res = "Sad"
-    else:
-        res = "Normal"
+    if avg_eye_open < 0.3: res = "Sleeping"
+    elif avg_eye_open > 0.7 and mh_score > 50: res = "Surprise"
+    elif mw_score > 250 and corner_score < 15: res = "Happy"
+    elif corner_score > 45: res = "Sad"
+    else: res = "Normal"
 
-    # --- 4. 调试打印 (0.5秒一次，不刷屏) ---
     curr = time.time()
     if curr - last_print_time > 0.5:
-        # 清晰展示归一化后的眼睛值，让你对比 Live2D
-        print(f"\n[调试面板] 眼睛张开度(0-1): {avg_eye_open:.2f} | 结果: {res}")
-        print(f"原始数据 -> 嘴高:{mh_score} 嘴宽:{mw_score} 嘴角:{corner_score}")
+        print(f"\r[模式: {current_algo}] 表情: {res} | 眼睛: {avg_eye_open:.2f}", end="")
         last_print_time = curr
-
     return res
-# --- 核心逻辑函数 ---
+
+# 核心逻辑函数
+current_algo = "mediapipe" 
+
 async def track_face(websocket):
+    global current_algo
     print("✅ 客户端已连接")
-    # 树莓派5建议尝试 0，如果报错换成 -1
     cap = cv2.VideoCapture(0)
-    
-    # 降低分辨率以提升树莓派运行速度
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
 
+    async def listen_to_client():
+        global current_algo
+        try:
+            async for message in websocket:
+                data = json.loads(message)
+                if data.get("type") == "change_mode":
+                    current_algo = data.get("value")
+                    print(f"\n🔄 算法切换为: {current_algo}")
+        except: pass
+
+    asyncio.create_task(listen_to_client())
+
     try:
         while cap.isOpened():
+            
             success, image = cap.read()
-            if not success:
-                break
-
+            if not success: break
+            
             image = cv2.flip(image, 1)
             rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             results = face_mesh.process(rgb_image)
 
-            payload = {}
-
             if results.multi_face_landmarks:
                 land = results.multi_face_landmarks[0].landmark
                 
-                # 计算表情文字
-                current_emotion = detect_emotion(land)
+                # --- 核心修改：三路切换逻辑 ---
+                if current_algo == "affectnet":
+                    current_emotion = get_hsemotion_emotion(image, land)
+                elif current_algo == "pytorch":
+                    current_emotion = get_pytorch_emotion(image, land)
+                else:
+                    current_emotion = detect_emotion(land)
 
-                # 计算 Live2D 参数
+                # 计算 Live2D 参数 (保持原逻辑)
                 raw_x = (land[1].x - 0.5) * 100 
                 raw_y = (land[1].y - 0.5) * -100 
                 raw_z = (land[159].y - land[386].y) * 600
-                
-                mouth_dist = abs(land[13].y - land[14].y)
-                raw_mouth = (mouth_dist - 0.005) / (0.04 - 0.005) 
-
-                dist_l = abs(land[159].y - land[145].y)
-                dist_r = abs(land[386].y - land[374].y)
-                raw_eye_l = (dist_l - 0.012) / (0.025 - 0.012)
-                raw_eye_r = (dist_r - 0.012) / (0.025 - 0.012)
-
+                raw_mouth = (abs(land[13].y - land[14].y) - 0.005) / (0.04 - 0.005) 
+                raw_eye_l = (abs(land[159].y - land[145].y) - 0.012) / (0.025 - 0.012)
+                raw_eye_r = (abs(land[386].y - land[374].y) - 0.012) / (0.025 - 0.012)
                 val_y = get_smooth("ParamAngleY", raw_y, -30, 30)
                 
                 payload = {
-                    "ParamAngleX":      get_smooth("ParamAngleX", raw_x, -30, 30),
-                    "ParamAngleY":      val_y,
-                    "ParamAngleZ":      get_smooth("ParamAngleZ", raw_z, -30, 30),
-                    "ParamEyeBallY":    val_y / 30.0,
-                    "ParamMouthOpenY":  get_smooth("ParamMouthOpenY", raw_mouth, 0, 1.0),
-                    "ParamEyeLOpen":    get_smooth("ParamEyeLOpen", raw_eye_l, 0, 1.0),
-                    "ParamEyeROpen":    get_smooth("ParamEyeROpen", raw_eye_r, 0, 1.0),
-                    "emotion":          current_emotion # 发送给前端显示
+                    "ParamAngleX": get_smooth("ParamAngleX", raw_x, -30, 30),
+                    "ParamAngleY": val_y,
+                    "ParamAngleZ": get_smooth("ParamAngleZ", raw_z, -30, 30),
+                    "ParamEyeBallY": val_y / 30.0,
+                    "ParamMouthOpenY": get_smooth("ParamMouthOpenY", raw_mouth, 0, 1.0),
+                    "ParamEyeLOpen": get_smooth("ParamEyeLOpen", raw_eye_l, 0, 1.0),
+                    "ParamEyeROpen": get_smooth("ParamEyeROpen", raw_eye_r, 0, 1.0),
+                    "emotion": current_emotion 
                 }
-
-                await websocket.send(json.dumps(payload))
+               # 1. 缩小图片并压缩质量（200像素宽，质量30），不然数据太大网页会卡
+                small_img = cv2.resize(image, (1920, 1500))
+                _, buffer = cv2.imencode('.jpg', small_img, [cv2.IMWRITE_JPEG_QUALITY, 30])
+                # 2. 转成 Base64 字符串塞进 payload
+                payload["face_img"] = base64.b64encode(buffer).decode('utf-8')
                 
-                # 终端实时预览
-                # print(f"🎯 表情: {current_emotion:<15} | X:{payload['ParamAngleX']:>5.1f} Y:{payload['ParamAngleY']:>5.1f}", end="\r")
+                await websocket.send(json.dumps(payload))
 
-            # 在树莓派上建议注释掉下面两行，以节省 CPU
-            # cv2.imshow('Mediapipe Debug', image)
             if cv2.waitKey(1) & 0xFF == 27: break
-            
             await asyncio.sleep(0.01)
-
-    except Exception as e:
-        print(f"\n❌ 出错: {e}")
     finally:
-        print("\n释放资源...")
         cap.release()
-        cv2.destroyAllWindows()
 
-# --- 启动 WebSocket 服务器 ---
 async def main():
     print("🚀 服务器启动在 ws://0.0.0.0:8765")
     async with websockets.serve(track_face, "0.0.0.0", 8765):
@@ -165,3 +203,4 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\n服务器已停止")
+
