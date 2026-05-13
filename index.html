@@ -357,7 +357,7 @@
             // WebSocket 接收（提取到循环外，防止内存溢出卡死）
             // ==========================================
             const emotionDisplay = document.getElementById('emotion-display');
-            window. socket = new WebSocket('ws://localhost:8765');
+            window. socket = new WebSocket('ws://192.168.137.80:8765/');
             
             socket.onopen = () => { socketCheck.innerHTML = "✅ <span class='status-ok'>已连接 Python</span>"; };
             socket.onerror = () => { socketCheck.innerHTML = "❌ <span class='status-err'>Python 连接失败</span>"; };
