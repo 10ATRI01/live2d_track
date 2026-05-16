@@ -10,7 +10,7 @@ import os
 from collections import deque
 from hsemotion import facial_emotions
 from hsemotion.facial_emotions import HSEmotionRecognizer
-
+import time
 # ==========================================
 # 1. AffectNet 引擎配置与本地加载补丁
 # ==========================================
@@ -18,7 +18,8 @@ from hsemotion.facial_emotions import HSEmotionRecognizer
 # 注意：如果在 Windows 上跑，请把这行改成你电脑上文件存放的绝对路径，例如 "C:/models/enet_b0_8_best_vgaf.pt"
 LOCAL_MODEL_PATH = "C:/Users/31795/.hsemotion/enet_b0_8_best_vgaf.pt"
 facial_emotions.get_model_path = lambda x: LOCAL_MODEL_PATH
-
+last_time = time.time()
+frame_times = [] # 用于计算平均值
 # 树莓派 5 兼容性补丁 (关闭 mmap, 强制映射到 CPU, 关闭安全警告)
 _orig_load = torch.load
 torch.load = lambda *args, **kwargs: _orig_load(
@@ -130,9 +131,13 @@ async def track_face(websocket):
 
     try:
         while cap.isOpened():
+            start_read = time.time()
             success, image = cap.read()
             if not success: break
-            
+            current_time = time.time()
+            frame_latency = (current_time - last_time) * 1000 # 换算成毫秒(ms)
+            last_time = current_time     
+            print(f"\r当前帧间隔: {frame_latency:.2f} ms | 理论FPS: {1000/frame_latency:.1f}", end="")       
             frame_count += 1
             image = cv2.flip(image, 1)
             rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
