@@ -2,16 +2,13 @@
 <html>
 <head>
     <meta charset="utf-8">
-    <title>人脸表情识别+live2d</title>
+    <title>人脸表情识别监测系统</title>
     
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/5.3.12/pixi.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
-    <script src="./cubism4.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { overflow: hidden; background: #ffffff; }
+    body { overflow: hidden; background: #ffffff; font-family: sans-serif; }
 
+    /* 玻璃拟态背景 */
     .bg-section {
         position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
         display: flex; justify-content: center; align-items: center;
@@ -24,7 +21,7 @@
     .bg-section .color:nth-child(3) { bottom: 50px; right: 100px; width: 500px; height: 500px; background: #00d2ff; }
 
     .glass-container {
-        position: relative; top: 15px; width: 80%; height: 95%;
+        position: relative; top: 0px; width: 40%; height: 60%;
         background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(15px);
         border-radius: 20px; border: 1px solid rgba(255, 255, 255, 0.5);
         border-right: 1px solid rgba(255, 255, 255, 0.2);
@@ -32,8 +29,8 @@
         box-shadow: 0 25px 45px rgba(0,0,0,0.1); display: flex; justify-content: center; 
     }
 
+    /* 漂浮的方块特效 */
     .box { position: relative; width: 100%; height: 100%; }
-
     .box .square {
         position: absolute; backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
         background: rgba(255, 255, 255, 0.1); box-shadow: 0 25px 45px rgba(0,0,0,0.1);
@@ -43,7 +40,6 @@
         transform-origin: center; transition: rotate 1s cubic-bezier(0.4, 0, 0.2, 1); cursor: pointer;  
     }
     .box .square.clicked { rotate: 360deg; }
-    
     .box .square:nth-child(1) { background: rgba(161, 243, 136, 0.1);top: 0px; right: -60px; width: 100px; height: 100px; }
     .box .square:nth-child(2) { background: rgba(243, 241, 130, 0.1);bottom: 150px; left: -100px; width: 120px; height: 120px; z-index: 2; }
     .box .square:nth-child(3) { background: rgba(136, 243, 225, 0.1);bottom: 50px; right: -60px; width: 80px; height: 80px; z-index: 2; }
@@ -55,16 +51,30 @@
         50% { transform: translateY(20px); }
     }
 
-    #live2d-canvas {
-        position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
-        z-index: 10; pointer-events: none;
+    /* 核心修改：居中显示的视频流边框 */
+    #live-face {
+        position: fixed; 
+        top: 50%; 
+        left: 50%; 
+        transform: translate(-50%, -50%); /* 绝对居中 */
+        width: 640px; /* 视频宽度，可根据需要调整 */
+        max-width: 90vw;
+        border: 8px solid rgba(255, 255, 255, 0.6); 
+        border-radius: 20px; 
+        z-index: 50; 
+        box-shadow: 0 15px 35px rgba(0,0,0,0.3);
+        background-color: #000; /* 未加载图像时显示黑色背景 */
     }
 
+    /* 左上角信息控制面板 */
     #info-panel {
         position: absolute; top: 20px; left: 20px; z-index: 100;
         background: rgba(255,255,255,0.2); backdrop-filter: blur(10px);
         padding: 15px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.3);
+        box-shadow: 0 5px 15px rgba(0,0,0,0.1);
     }
+
+    /* 表情掉落特效 */
     .emoji-drop {
         position: fixed; top: -50px; z-index: 999; pointer-events: none;
         animation: fallAndBounce 3s forwards;
@@ -81,12 +91,16 @@
     button {
         padding: 5px 10px; margin-right: 5px; cursor: pointer;
         background: rgba(255,255,255,0.7); border: 1px solid #ccc; border-radius: 5px;
+        transition: all 0.3s ease;
+        font-weight: bold;
     }
-    button:hover { background: #fff; }
+    button:hover { background: #fff; transform: translateY(-2px); }
 </style>
 </head>
 <body>
-    <img id="live-face" style="position: fixed; bottom: 20px; left: 20px; width: 180px; border: 3px solid rgba(255,255,255,0.6); border-radius: 12px; z-index: 9999; pointer-events: none; box-shadow: 0 8px 32px rgba(0,0,0,0.3);">
+    <!-- 视频流显示区域 -->
+    <img id="live-face" alt="等待视频流输入...">
+
     <section class="bg-section">
             <div class="color"></div><div class="color"></div><div class="color"></div>
             <div class="glass-container">
@@ -101,125 +115,69 @@
     </section>
     
     <div id="info-panel">
-        <div id="lib-check">⏳ 正在检测环境...</div>
-        <div id="model-check">⏳ 等待模型加载...</div>
-        <div id="socket-check">⏳ 等待 Python 连接...</div>
+        <div id="socket-check" style="font-weight: bold; margin-bottom: 15px;">⏳ 等待 Python 连接...</div>
         
-        <!-- 模型切换按钮 -->
-        <div style="margin-top: 10px;">
-            <button onclick="switchModel('hiyori')">Hiyori</button>
-            <button onclick="switchModel('sheep')">Sheep</button>
-        </div>
-
-
-        
-        <div style="margin-top: 15px; border-top: 1px solid rgba(41, 40, 40, 0.3); padding-top: 10px;">
+        <div style="border-top: 1px solid rgba(41, 40, 40, 0.3); padding-top: 10px;">
             <label style="cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: bold; color: #333;">
                 <input type="checkbox" id="emoji-toggle" style="width: 20px; height: 20px;">
                 <span>开启掉落特效</span>
             </label>
         </div>
-        <!-- ... 在原来的模型切换按钮下方添加 ... -->
-        <div style="margin-top: 10px; border-top: 1px solid rgba(31, 30, 30, 0.3); padding-top: 10px;">
-            <label style="cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: bold; color: #333;">
-                <input type="checkbox" id="idle-toggle" checked style="width: 18px; height: 18px;">
-                <span>开启待机动作 (呼吸/Idle)</span>
-            </label>
-        </div>
-        <div style="margin-top: 10px; border-top: 1px solid rgba(16, 15, 15, 0.3); padding-top: 10px;">
-            <p style="font-size: 12px; font-weight: bold; margin-bottom: 8px;">识别算法切换：</p>
-            
-            <!-- 按钮容器，设置为 flex 垂直排列 -->
+
+        <div style="margin-top: 15px; border-top: 1px solid rgba(16, 15, 15, 0.3); padding-top: 10px;">
+            <p style="font-size: 12px; font-weight: bold; margin-bottom: 8px;">识别算法：</p>
             <div style="display: flex; flex-direction: column; gap: 8px;">
-                <button id="btn-mp" onclick="changeAlgo('mediapipe')" style="background: #2ecc71; color: white; width: 100%; text-align: left; padding: 8px 12px;">
-                    MediaPipe
-                </button>
-                
-                <button id="btn-pt" onclick="changeAlgo('pytorch')" style="background: rgba(255,255,255,0.7); color: #333; width: 100%; text-align: left; padding: 8px 12px;">
-                    FER_2013
-                </button>
-                
-                <button id="btn-af" onclick="changeAlgo('affectnet')" style="background: rgba(255,255,255,0.7); color: #333; width: 100%; text-align: left; padding: 8px 12px;">
-                    AffectNet
+                <button id="btn-hy" onclick="changeAlgo('hybrid')" style="background: #2ecc71; color: white; width: 100%; text-align: left; padding: 8px 12px;">
+                    Hybrid
                 </button>
             </div>
         </div>
-        <div id="emotion-display" style="font-size: 30px; margin-top: 10px; font-weight: bold;">表情: 正常</div>
+        <div id="emotion-display" style="font-size: 30px; margin-top: 15px; font-weight: bold; text-align: center;">表情: 正常</div>
     </div>
-    <canvas id="live2d-canvas"></canvas>
 
     <script>
-        // 在 script 标签内增加这个函数
-    function changeAlgo(algo) {
-        const btns = {
-            'mediapipe': document.getElementById('btn-mp'),
-            'pytorch': document.getElementById('btn-pt'),
-            'affectnet': document.getElementById('btn-af')
-        };
+        // --- UI 及算法切换 ---
+        function changeAlgo(algo) {
+            const btns = {
+                'hybrid': document.getElementById('btn-hy'),
+                'mediapipe': document.getElementById('btn-mp'),
+                'pytorch': document.getElementById('btn-pt')
+            };
 
-        // 1. UI 样式切换循环
-        for (let key in btns) {
-            if (key === algo) {
-                // 被选中的按钮变绿
-                btns[key].style.background = '#2ecc71';
-                btns[key].style.color = 'white';
-            } else {
-                // 未选中的按钮还原
-                btns[key].style.background = 'rgba(255,255,255,0.7)';
-                btns[key].style.color = '#333';
+            for (let key in btns) {
+                if (key === algo) {
+                    btns[key].style.background = '#2ecc71';
+                    btns[key].style.color = 'white';
+                } else {
+                    btns[key].style.background = 'rgba(255,255,255,0.7)';
+                    btns[key].style.color = '#333';
+                }
+            }
+
+            if (window.socket && window.socket.readyState === WebSocket.OPEN) {
+                window.socket.send(JSON.stringify({ type: "change_mode", value: algo }));
+                console.log("切换模式至:", algo);
             }
         }
 
-    // 2. 发送指令给 Python
-        if (window.socket && window.socket.readyState === WebSocket.OPEN) {
-            window.socket.send(JSON.stringify({
-                type: "change_mode",
-                value: algo
-            }));
-            console.log("切换模式至:", algo);
-        }
-    }
-        let isIdleEnabled = true; // 默认开启
-        document.getElementById('idle-toggle').addEventListener('change', (e) => {
-            isIdleEnabled = e.target.checked;
-        });
-        // --- 模型路径配置 ---
-        const modelMap = {
-            hiyori: "./assets/Hiyori/Hiyori.model3.json",
-            sheep: "./newmode/sheep/Sheep Girl.16384 - Copy/SHAP.model3.json"
-        };
-
-        // --- 全局变量 ---
-        let currentKey = "hiyori"; // 默认加载模型
-        let latestData = null;     // Python数据
-        window.model = null;       // 保证全局作用域能访问到当前模型
-
         // --- 表情特效相关 ---
-        const emojiMap = { 
-            // --- 兼容 MediaPipe 和 PyTorch (FER2013) ---
-            "Happy": "😆", 
-            "Sad": "😟", 
-            "Angry": "💢",
-            
-            // --- 兼容 AffectNet (HSEmotion) ---
-            "Happiness": "😆", 
-            "Sadness": "😟", 
-            "Anger": "💢", 
-            "Contempt": "😏",  // 新增：蔑视/歪嘴笑
-            
-            // --- 通用表情 ---
-            "Surprise": "😲", 
-            "Fear": "😨", 
-            "Disgust": "🤮",
-            "Sleeping": "😴", 
-            "Normal": "😐",
-            "Neutral": "😐"
-        };
         let currentEmotionState = "Normal"; 
         let isEmojiRainEnabled = false;     
         document.getElementById('emoji-toggle').addEventListener('change', (e) => {
             isEmojiRainEnabled = e.target.checked;
         });
+
+        const emojiMap = { 
+            "Happy": "😆", "Happiness": "😆",
+            "Sad": "😟", "Sadness": "😟",
+            "Angry": "💢", "Anger": "💢",
+            "Contempt": "😏", 
+            "Surprise": "😲", 
+            "Fear": "😨", 
+            "Disgust": "🤮",
+            "Sleeping": "😴", 
+            "Normal": "😐", "Neutral": "😐"
+        };
 
         function triggerEmojiRain(emotionName) {
             const char = emojiMap[emotionName];
@@ -238,162 +196,63 @@
             }
         }
 
-        // --- 旋转特效 ---
+        // --- 背景旋转特效 ---
         const squares = document.querySelectorAll('.square');
         squares.forEach(sq => {
             sq.addEventListener('click', function() { this.classList.toggle('clicked'); });
         });
 
-
-        // 核心：模型加载与卸载功能
-        async function loadModel(key) {
-            const modelCheck = document.getElementById('model-check');
-            modelCheck.innerText = `⏳ 正在读取 ${key}...`;
-            
-            // ① 清理旧模型，释放内存
-            if (window.model) {
-                window.app.stage.removeChild(window.model);
-                window.model.destroy();
-                window.model = null;
-            }
-
-            try {
-                // ② 加载新模型
-                const url = modelMap[key];
-                const model = await PIXI.live2d.Live2DModel.from(url);
-                
-                // ③ 完全使用你之前的封印逻辑
-                if (model.internalModel.eyeBlink) model.internalModel.eyeBlink.update = () => false;
-                if (model.internalModel.physics) model.internalModel.physics.update = () => false;
-                model.internalModel.motionManager.stopAllMotions();
-                model.internalModel.motionManager.update = () => false;
-                model.focus = () => {}; 
-
-                // ④ 完全使用你之前的 model.update 接管逻辑
-                model.originalUpdate = model.update.bind(model); // 存下原版更新函数
-                model.update = () => {}; // 禁用插件的自动更新
-
-                // ⑤ 调整大小位置并挂载
-                model.scale.set(0.2);
-                model.anchor.set(0.5, 0.5);
-                model.x = window.innerWidth / 2;
-                model.y = window.innerHeight / 2;
-                
-                window.app.stage.addChild(model);
-                window.model = model; // 赋值给全局变量供 Ticker 使用
-                
-                modelCheck.innerHTML = `✅ <span class='status-ok'>${key} 已就绪</span>`;
-            } catch (err) {
-                modelCheck.innerHTML = `❌ <span class='status-err'>错误: ${err.message}</span>`;
-            }
-        }
-
-        function switchModel(key) {
-            if (key === currentKey) return; // 如果点的是当前模型，不重复加载
-            currentKey = key;
-            loadModel(key);
-        }
-
         // ==========================================
-        // 主体初始化逻辑
+        // WebSocket 接收核心逻辑
         // ==========================================
-        async function init() {
-            const libCheck = document.getElementById('lib-check');
+        function initWebSocket() {
             const socketCheck = document.getElementById('socket-check');
-
-            if (typeof Live2DCubismCore === 'undefined') {
-                libCheck.innerHTML = "❌ <span class='status-err'>Cubism 4 核心库未能加载</span>";
-                return;
-            }
-            libCheck.innerHTML = "✅ <span class='status-ok'>所有驱动库已就绪</span>";
-
-            // 创建 PIXI 实例，挂载到全局
-            window.app = new PIXI.Application({
-                view: document.getElementById('live2d-canvas'),
-                autoStart: true,
-                resizeTo: window,
-                transparent: true
-            });
-
-            // 先加载默认模型
-            await loadModel(currentKey);
-
-            // ==========================================
-            // 完全使用你的 Ticker 逻辑（原封不动）
-            // ==========================================
-        window.app.ticker.add(() => {
-            if (window.model && window.model.internalModel && window.model.internalModel.coreModel) {
-                
-                // --- 核心修改：只有在开关打开时，才运行原版更新程序 ---
-                if (isIdleEnabled && window.model.originalUpdate) {
-                    window.model.originalUpdate(window.app.ticker.deltaMS);
-                }
-
-                const core = window.model.internalModel.coreModel;
-
-                // --- 无论是否开启待机，都强制应用 Python 的坐标 ---
-                const eyeL = (latestData && latestData.ParamEyeLOpen !== undefined) ? latestData.ParamEyeLOpen : 1;
-                const eyeR = (latestData && latestData.ParamEyeROpen !== undefined) ? latestData.ParamEyeROpen : 1;
-
-                core.setParameterValueById('ParamEyeLOpen', eyeL, 1); 
-                core.setParameterValueById('ParamEyeROpen', eyeR, 1);
-                
-                // 强制关闭笑眼干扰
-                core.setParameterValueById('ParamEyeLSmile', 0, 1);
-                core.setParameterValueById('ParamEyeRSmile', 0, 1);
-
-                if(latestData) {
-                    core.setParameterValueById('ParamAngleX', latestData.ParamAngleX || 0, 1);
-                    core.setParameterValueById('ParamAngleY', latestData.ParamAngleY || 0, 1);
-                    core.setParameterValueById('ParamMouthOpenY', latestData.ParamMouthOpenY || 0, 1);
-                }
-
-                // 提交显存渲染
-                if (core.update) core.update();
-            }
-        }, PIXI.UPDATE_PRIORITY.LOW);
-
-            // ==========================================
-            // WebSocket 接收（提取到循环外，防止内存溢出卡死）
-            // ==========================================
             const emotionDisplay = document.getElementById('emotion-display');
-            window. socket = new WebSocket('ws://192.168.137.80:8765/');
+            const liveFaceImg = document.getElementById('live-face');
             
-            socket.onopen = () => { socketCheck.innerHTML = "✅ <span class='status-ok'>已连接 Python</span>"; };
-            socket.onerror = () => { socketCheck.innerHTML = "❌ <span class='status-err'>Python 连接失败</span>"; };
+            // 注意：如果在不同电脑上测试，请将这里的 IP 换成运行 Python 代码的电脑 IP
+            window.socket = new WebSocket('ws://127.0.0.1:8765/');
+            
+            socket.onopen = () => { 
+                socketCheck.innerHTML = "✅ <span style='color: #27ae60;'>已连接至识别引擎</span>"; 
+            };
+            
+            socket.onerror = () => { 
+                socketCheck.innerHTML = "❌ <span style='color: #e74c3c;'>连接失败，请检查后端程序</span>"; 
+            };
+            
+            socket.onclose = () => {
+                socketCheck.innerHTML = "⚠️ <span style='color: #f39c12;'>连接已断开</span>"; 
+            }
             
             socket.onmessage = (e) => {
-                latestData = JSON.parse(e.data);
-                window.windata = latestData; // 保留你原有的全局调试接口
+                const latestData = JSON.parse(e.data);
+                
+                // 1. 更新视频流画面
                 if (latestData.face_img) {
-                    document.getElementById('live-face').src = 'data:image/jpeg;base64,' + latestData.face_img;
+                    liveFaceImg.src = 'data:image/jpeg;base64,' + latestData.face_img;
                 }                
+                
+                // 2. 更新表情文字与特效
                 if (latestData.emotion) {
                     if (latestData.emotion !== currentEmotionState) {
                         currentEmotionState = latestData.emotion;
                         if (isEmojiRainEnabled) triggerEmojiRain(currentEmotionState);
                     }
 
-                    // 更新文字颜色
+                    // 更新文字及颜色
                     emotionDisplay.innerText = "表情: " + latestData.emotion;
                     if (latestData.emotion.includes("Happy")) emotionDisplay.style.color = "#2ecc71";
                     else if (latestData.emotion.includes("Surprise")) emotionDisplay.style.color = "#9b59b6";
                     else if (latestData.emotion.includes("Sleeping")) emotionDisplay.style.color = "#3498db";
                     else if (latestData.emotion.includes("Sad")) emotionDisplay.style.color = "#e74c3c";
-                    else emotionDisplay.style.color = "#f1c40f"; // Normal
+                    else emotionDisplay.style.color = "#f39c12"; // Normal/Neutral
                 }
             };
         }
-        
-        // 窗口大小适配
-        window.onresize = () => {
-            if (window.model) {
-                window.model.x = window.innerWidth / 2;
-                window.model.y = window.innerHeight / 2;
-            }
-        };
 
-        setTimeout(init, 500);
+        // 启动 WebSocket
+        setTimeout(initWebSocket, 500);
     </script>
 </body>
 </html>

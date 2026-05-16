@@ -1,4 +1,4 @@
-import base64 # 
+import base64
 import cv2
 import mediapipe as mp
 import json
@@ -6,48 +6,83 @@ import asyncio
 import websockets
 import torch
 import numpy as np
-from torchvision import transforms
-from PIL import Image
-import time
 import os
-
-import sys
-
-
-# sys.path.append(r"E:\live2d_track\pytorch_emoji_practice")
-from emoji_model import FaceNeuro
-
-#导入 hsemotion
+from collections import deque
+from hsemotion import facial_emotions
 from hsemotion.facial_emotions import HSEmotionRecognizer
 
-# 初始化所有模型
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# ==========================================
+# 1. AffectNet 引擎配置与本地加载补丁
+# ==========================================
+# 强制指定本地模型路径（防止 404 错误）
+# 注意：如果在 Windows 上跑，请把这行改成你电脑上文件存放的绝对路径，例如 "C:/models/enet_b0_8_best_vgaf.pt"
+LOCAL_MODEL_PATH = "C:/Users/31795/.hsemotion/enet_b0_8_best_vgaf.pt"
+facial_emotions.get_model_path = lambda x: LOCAL_MODEL_PATH
 
+# 树莓派 5 兼容性补丁 (关闭 mmap, 强制映射到 CPU, 关闭安全警告)
+_orig_load = torch.load
+torch.load = lambda *args, **kwargs: _orig_load(
+    *args, **kwargs, map_location='cpu', weights_only=False, mmap=False
+)
 
-#加载 PyTorch 模型
-model = FaceNeuro().to(device)
+# 初始化高精度 AffectNet 模型
+try:
+    fer_model = HSEmotionRecognizer(model_name='enet_b0_8_best_vgaf')
+    print("✅ AffectNet 引擎已启动")
+except Exception as e:
+    print(f"❌ 模型加载失败，请确认文件路径：{LOCAL_MODEL_PATH}")
+    exit()
 
-model_path = os.path.join(os.path.dirname(__file__), "face_model_148.pth")
-model.load_state_dict(torch.load(model_path, map_location=device))
-model.eval()
+# 将 AffectNet 的 8 类映射为 FER2013 的 7 类
+MAP_AFFECTNET_TO_FER2013 = {
+    "Neutral": "Neutral",
+    "Happiness": "Happy",
+    "Sadness": "Sad",
+    "Surprise": "Surprise",
+    "Fear": "Fear",
+    "Disgust": "Disgust",
+    "Anger": "Angry",
+    "Contempt": "Neutral"  # 第8类映射为中性
+}
 
-# 初始化 hsemotion 模型
-fer_model = HSEmotionRecognizer(model_name='enet_b0_8_best_vgaf')
+# ==========================================
+# 2. MediaPipe 初始化与平滑队列
+# ==========================================
+mp_face_mesh = mp.solutions.face_mesh
+face_mesh = mp_face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=False)
 
-#定义预处理和工具
-predict_transform = transforms.Compose([
-    transforms.Grayscale(num_output_channels=1),
-    transforms.Resize((48, 48)),
-    transforms.ToTensor(),#类型转换，维度转置，归一化像素值
-    transforms.Normalize((0.5,), (0.5,))#传参为一个元组
-])
+emotion_history = deque(maxlen=5) # 长度为5的平滑缓冲池
+frame_count = 0                   # 帧计数器，用于跳帧提速
 
-EMOTION_CLASSES = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
+# ==========================================
+# 3. 核心识别函数组
+# ==========================================
+def get_mediapipe_emotion(land):
+    """(1) MediaPipe 纯几何识别：速度极快，抓大表情"""
+    face_h = abs(land[10].y - land[152].y)
+    if face_h <= 0: return "Unknown"
+    
+    dist_l, dist_r = abs(land[159].y - land[145].y), abs(land[386].y - land[374].y)
+    avg_eye_open = ((dist_l - 0.012) / (0.025 - 0.012) + (dist_r - 0.012) / (0.025 - 0.012)) / 2
+    mh_score = int(abs(land[13].y - land[14].y) / face_h * 1000)
+    mw_score = int(abs(land[61].x - land[291].x) / face_h * 1000)
+    corner_score = int(((land[61].y + land[291].y) / 2 - land[0].y) / face_h * 1000)
 
+    # 实时调参仪表盘 (单行刷新)
+    print(f"\r[调试] 眼张:{avg_eye_open:.2f} | 嘴高:{mh_score:3d} | 嘴宽:{mw_score:3d} | 嘴角:{corner_score:3d}   ", end="", flush=True)
 
+    # 判断逻辑 (阈值你可以根据上面的打印结果自己改)
+    if avg_eye_open > 0.7 and mh_score > 50: 
+        return "Surprise"
+    elif mw_score > 230 and corner_score < 31: 
+        return "Happy"
+    elif corner_score > 50: 
+        return "Sad"
+    
+    return "Unknown"
 
-# fer2013模型
 def get_pytorch_emotion(frame, landmarks):
+    """(2) 深度神经网络识别：调用 AffectNet 引擎，输出 FER2013 标签"""
     h, w, _ = frame.shape
     x_coords = [lm.x for lm in landmarks]
     y_coords = [lm.y for lm in landmarks]
@@ -57,76 +92,29 @@ def get_pytorch_emotion(frame, landmarks):
     padding = 20
     face_img = frame[max(0, y_min-padding):min(h, y_max+padding), 
                      max(0, x_min-padding):min(w, x_max+padding)]
+                     
     if face_img.size == 0: return "Neutral"
 
-    pil_img = Image.fromarray(cv2.cvtColor(face_img, cv2.COLOR_BGR2RGB))
-    input_tensor = predict_transform(pil_img).unsqueeze(0).to(device)#维度变化，一次只处理一张图
-    with torch.no_grad():
-        outputs = model(input_tensor)
-        idx = outputs.argmax(1).item()
-    return EMOTION_CLASSES[idx]
-
-#新增的 AffectNet
-def get_hsemotion_emotion(frame, landmarks):
-    h, w, _ = frame.shape
-    x_coords = [lm.x for lm in landmarks]
-    y_coords = [lm.y for lm in landmarks]
+    # 直接输入 OpenCV 图像，库会自动预处理并推理
+    raw_emotion, score = fer_model.predict_emotions(face_img, logits=False)
     
-    x_min, x_max = int(min(x_coords) * w), int(max(x_coords) * w)
-    y_min, y_max = int(min(y_coords) * h), int(max(y_coords) * h)
-    
-    # 抠图
-    face_img = frame[max(0, y_min):min(h, y_max), max(0, x_min):min(w, x_max)]
-    if face_img.size == 0: return "Neutral"
+    # 执行标签映射
+    return MAP_AFFECTNET_TO_FER2013.get(raw_emotion, "Neutral")
 
-    #直接接受 OpenCV 图像
-    emotion, score = fer_model.predict_emotions(face_img, logits=False)
-    return emotion.capitalize()
-
-# 初始化 Mediapipe & 平滑逻辑
-mp_face_mesh = mp.solutions.face_mesh
-face_mesh = mp_face_mesh.FaceMesh(max_num_faces=1, refine_landmarks=True, min_detection_confidence=0.5, min_tracking_confidence=0.5)
-
-prev_data = {"ParamAngleX": 0, "ParamAngleY": 0, "ParamAngleZ": 0, "ParamMouthOpenY": 0, "ParamEyeLOpen": 1.0, "ParamEyeROpen": 1.0}
-ALPHA = 0.25 
-
-def get_smooth(key, val, min_val, max_val):
-    clamped = max(min(val, max_val), min_val)
-    prev_data[key] = prev_data[key] + ALPHA * (clamped - prev_data[key])
-    return prev_data[key]
-
-last_print_time = 0
-def detect_emotion(land):
-    global last_print_time
-    face_h = abs(land[10].y - land[152].y)
-    if face_h <= 0: return "Normal"
-    dist_l, dist_r = abs(land[159].y - land[145].y), abs(land[386].y - land[374].y)
-    avg_eye_open = ((dist_l - 0.012) / (0.025 - 0.012) + (dist_r - 0.012) / (0.025 - 0.012)) / 2
-    mh_score = int(abs(land[13].y - land[14].y) / face_h * 1000)
-    mw_score = int(abs(land[61].x - land[291].x) / face_h * 1000)
-    corner_score = int(((land[61].y + land[291].y) / 2 - land[0].y) / face_h * 1000)
-
-    if avg_eye_open < 0.3: res = "Sleeping"
-    elif avg_eye_open > 0.7 and mh_score > 50: res = "Surprise"
-    elif mw_score > 250 and corner_score < 15: res = "Happy"
-    elif corner_score > 45: res = "Sad"
-    else: res = "Normal"
-
-    curr = time.time()
-    if curr - last_print_time > 0.5:
-        print(f"\r[模式: {current_algo}] 表情: {res} | 眼睛: {avg_eye_open:.2f}", end="")
-        last_print_time = curr
-    return res
-
-# 核心逻辑函数
-current_algo = "mediapipe" 
+# ==========================================
+# 4. WebSocket 主循环端
+# ==========================================
+current_algo = "hybrid" # 默认混合模式
+current_emotion = "Neutral"
 
 async def track_face(websocket):
-    global current_algo
-    print("✅ 客户端已连接")
+    global current_algo, frame_count, current_emotion
+    print("\n✅ 网页前端已连接！")
+    
     cap = cv2.VideoCapture(0)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+    # 采用高清晰度 640x480
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
     async def listen_to_client():
         global current_algo
@@ -142,59 +130,64 @@ async def track_face(websocket):
 
     try:
         while cap.isOpened():
-            
             success, image = cap.read()
             if not success: break
             
+            frame_count += 1
             image = cv2.flip(image, 1)
             rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            
+            # 每一帧都跑 MediaPipe
             results = face_mesh.process(rgb_image)
 
             if results.multi_face_landmarks:
                 land = results.multi_face_landmarks[0].landmark
                 
-                # --- 核心修改：三路切换逻辑 ---
-                if current_algo == "affectnet":
-                    current_emotion = get_hsemotion_emotion(image, land)
-                elif current_algo == "pytorch":
-                    current_emotion = get_pytorch_emotion(image, land)
-                else:
-                    current_emotion = detect_emotion(land)
+                # --- 算法分配逻辑 ---
+                if current_algo == "pytorch":
+                    # 纯深度学习模式 (可能会卡)
+                    raw_emotion = get_pytorch_emotion(image, land)
+                    emotion_history.append(raw_emotion)
+                    
+                elif current_algo == "mediapipe":
+                    # 纯几何模式 (极快，但只能认出大表情)
+                    res = get_mediapipe_emotion(land)
+                    raw_emotion = res if res != "Unknown" else "Neutral"
+                    emotion_history.append(raw_emotion)
+                    
+                elif current_algo == "hybrid":
+                    # 混合级联模式：性能与精度的黄金比例
+                    mp_res = get_mediapipe_emotion(land)
+                    if mp_res != "Unknown":
+                        raw_emotion = mp_res
+                        emotion_history.append(raw_emotion)
+                    else:
+                        # 没大表情时，每 5 帧才跑一次耗时的 CNN
+                        if frame_count % 5 == 0:
+                            raw_emotion = get_pytorch_emotion(image, land)
+                            emotion_history.append(raw_emotion)
+                            
+                # 滑动窗口平滑：取最近 5 帧的众数
+                if len(emotion_history) > 0:
+                    current_emotion = max(set(emotion_history), key=emotion_history.count)
 
-                # 计算 Live2D 参数 (保持原逻辑)
-                raw_x = (land[1].x - 0.5) * 100 
-                raw_y = (land[1].y - 0.5) * -100 
-                raw_z = (land[159].y - land[386].y) * 600
-                raw_mouth = (abs(land[13].y - land[14].y) - 0.005) / (0.04 - 0.005) 
-                raw_eye_l = (abs(land[159].y - land[145].y) - 0.012) / (0.025 - 0.012)
-                raw_eye_r = (abs(land[386].y - land[374].y) - 0.012) / (0.025 - 0.012)
-                val_y = get_smooth("ParamAngleY", raw_y, -30, 30)
-                
-                payload = {
-                    "ParamAngleX": get_smooth("ParamAngleX", raw_x, -30, 30),
-                    "ParamAngleY": val_y,
-                    "ParamAngleZ": get_smooth("ParamAngleZ", raw_z, -30, 30),
-                    "ParamEyeBallY": val_y / 30.0,
-                    "ParamMouthOpenY": get_smooth("ParamMouthOpenY", raw_mouth, 0, 1.0),
-                    "ParamEyeLOpen": get_smooth("ParamEyeLOpen", raw_eye_l, 0, 1.0),
-                    "ParamEyeROpen": get_smooth("ParamEyeROpen", raw_eye_r, 0, 1.0),
-                    "emotion": current_emotion 
-                }
-               # 1. 缩小图片并压缩质量（200像素宽，质量30），不然数据太大网页会卡
-                small_img = cv2.resize(image, (1920, 1500))
-                _, buffer = cv2.imencode('.jpg', small_img, [cv2.IMWRITE_JPEG_QUALITY, 30])
-                # 2. 转成 Base64 字符串塞进 payload
-                payload["face_img"] = base64.b64encode(buffer).decode('utf-8')
-                
-                await websocket.send(json.dumps(payload))
-
-            if cv2.waitKey(1) & 0xFF == 27: break
-            await asyncio.sleep(0.01)
+            # --- 压缩图像并通过 WebSocket 发送 ---
+            # 质量 70 是清晰度与延迟的完美平衡点
+            _, buffer = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            
+            payload = {
+                "emotion": current_emotion,
+                "face_img": base64.b64encode(buffer).decode('utf-8')
+            }
+            await websocket.send(json.dumps(payload))
+            
+            # 防阻塞，让出 CPU
+            await asyncio.sleep(0.01) 
     finally:
         cap.release()
 
 async def main():
-    print("🚀 服务器启动在 ws://0.0.0.0:8765")
+    print("🚀 混合级联视频流引擎已启动于 ws://0.0.0.0:8765")
     async with websockets.serve(track_face, "0.0.0.0", 8765):
         await asyncio.Future()
 
@@ -203,4 +196,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\n服务器已停止")
-
