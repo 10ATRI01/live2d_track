@@ -1,43 +1,46 @@
 import torch
 import torch.nn as nn
 from torch.utils.tensorboard import SummaryWriter
-from PIL import Image
 import torchvision.transforms as transforms
+from PIL import Image
 
 # 1. 初始化 TensorBoard
-writer = SummaryWriter('runs/pool_demo')
+writer = SummaryWriter('runs/relu_demo')
 
-# 2. 读取图片 (建议用一张人脸图)
+# 2. 读取图片并进行一个简单的卷积（产生正负值）
 img_path = './photo/ginka.jpg' 
-try:
-    img = Image.open(img_path).convert('RGB')
-except FileNotFoundError:
-    print("找不到图片，请检查路径")
-    exit()
+img = Image.open(img_path).convert('L')
+img_tensor = transforms.ToTensor()(img).unsqueeze(0)
 
-# 转为 Tensor: [3, H, W]
-transform = transforms.ToTensor()
-img_tensor = transform(img)
-img_batch = img_tensor.unsqueeze(0) # 增加 Batch 维度: [1, 3, H, W]
+# 定义一个边缘检测卷积核（会产生负数，因为核里有 -1, -2）
+kernel = torch.tensor([[-1., 0., 1.], [-2., 0., 2.], [-1., 0., 1.]]).view(1, 1, 3, 3)
+# 卷积后的原始输出 (未激活)
+raw_features = torch.nn.functional.conv2d(img_tensor, kernel, padding=1)
 
-# 3. 定义最大池化层
-# kernel_size=3: 窗口大小 3x3
-# ceil_mode=False: 不够 3x3 的边缘直接舍弃
-# 注意：在 PyTorch 中，MaxPool 的 stride(步长) 默认等于 kernel_size
-# 也就是说，窗口每跳一下就是 3 个像素，这样图片长宽都会缩小到原来的 1/3
-max_pool = nn.MaxPool2d(kernel_size=10, ceil_mode=False)
+# ==========================================
+# 3. 定义 ReLU 非线性激活层
+# ==========================================
+# nn.ReLU(inplace=False)
+# 如果设为 True，会直接修改输入内存，省内存（树莓派 5 推荐），但这里为了对比设为 False
+relu_layer = nn.ReLU()
 
-# 4. 执行池化
-output = max_pool(img_batch)
+# 执行激活
+activated_features = relu_layer(raw_features)
 
-# 5. 打印尺寸变化 (这在毕设里很重要)
-print(f"原图尺寸: {img_batch.shape}")
-print(f"池化后尺寸: {output.shape}")
+# ==========================================
+# 4. 写入 TensorBoard 进行对比
+# ==========================================
+# 为了显示清晰，我们对未激活的图做归一化（包含负值的部分会变暗）
+raw_show = (raw_features - raw_features.min()) / (raw_features.max() - raw_features.min())
 
-# 6. 写入 TensorBoard
-writer.add_image('1. Original Image', img_tensor, 0)
-# 注意：池化后的图片分辨率变低了，TensorBoard 会把它拉伸显示，你会看到明显的像素块
-writer.add_image('2. After MaxPool (10*10)', output.squeeze(0), 0)
+writer.add_image('1. Raw Convolution (Contains Negative)', raw_show.squeeze(0), 0)
+writer.add_image('2. After ReLU (Negative Zeros Out)', activated_features.squeeze(0), 0)
+
+# 另外，我们画一下 ReLU 的函数曲线图给论文用
+for x in range(-100, 101):
+    input_val = torch.tensor([float(x)/10])
+    output_val = relu_layer(input_val)
+    writer.add_scalar('ReLU_Function_Curve', output_val, x)
 
 writer.close()
-print("✅ 完成！请运行: tensorboard --logdir=runs/pool_demo")
+print("✅ 完成！请运行: tensorboard --logdir=runs/relu_demo")
